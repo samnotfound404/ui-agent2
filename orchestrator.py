@@ -8,12 +8,83 @@ Windows compatible version (no emoji)
 import os
 import json
 import time
+from datetime import datetime
 from typing import Optional
 from dotenv import load_dotenv
 
 # Import our modules
 from camera_agent import CameraTestingAgent, ActionType
 from device_manager import DeviceManager, TestSession
+
+
+class TestLogger:
+    """Detailed structured logger for test runs.
+    Writes a JSONL file capturing every request/response cycle."""
+
+    def __init__(self, mode: str, objective: str):
+        os.makedirs("logs", exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.log_path = os.path.join("logs", f"test_{mode}_{timestamp}.jsonl")
+        self.entries = []
+        self._write_entry({
+            "event": "TEST_START",
+            "mode": mode,
+            "objective": objective,
+            "timestamp": datetime.now().isoformat()
+        })
+        print(f"  [LOG] Logging to {self.log_path}")
+
+    def _write_entry(self, entry: dict):
+        """Append a single JSON line to the log file"""
+        self.entries.append(entry)
+        with open(self.log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, default=str) + "\n")
+
+    def log_cycle(self, cycle: int, prompt_sent: str, screenshot_path: str,
+                  llm_response: dict, action_executed: str, status: str,
+                  valid_ids: list, detected_mode: str):
+        """Log one full request-response-action cycle"""
+        self._write_entry({
+            "event": "CYCLE",
+            "cycle": cycle,
+            "timestamp": datetime.now().isoformat(),
+            "request": {
+                "prompt_length_chars": len(prompt_sent),
+                "prompt_preview": prompt_sent[:300] + "...",
+                "screenshot": screenshot_path,
+            },
+            "response": llm_response,
+            "validation": {
+                "valid_ids_on_screen": valid_ids,
+                "target_element": llm_response.get("target_element"),
+                "was_valid": str(llm_response.get("target_element")) in valid_ids
+                             if llm_response.get("target_element") else True,
+                "detected_mode": detected_mode,
+            },
+            "execution": {
+                "action": action_executed,
+                "status": status,
+            }
+        })
+
+    def log_event(self, event_type: str, details: dict):
+        """Log a special event (stall, mode drift, thermal, etc.)"""
+        self._write_entry({
+            "event": event_type,
+            "timestamp": datetime.now().isoformat(),
+            **details
+        })
+
+    def log_result(self, final_status: str, cycles: int, actions: int):
+        """Log the final test outcome"""
+        self._write_entry({
+            "event": "TEST_END",
+            "timestamp": datetime.now().isoformat(),
+            "final_status": final_status,
+            "total_cycles": cycles,
+            "total_actions": actions,
+        })
+        print(f"  [LOG] Test log saved: {self.log_path}")
 
 
 class CameraTestingOrchestrator:
@@ -74,8 +145,10 @@ class CameraTestingOrchestrator:
 
         cycle_count = 0
         test_complete = False
-
         consecutive_waits = 0
+
+        # Initialize structured logger
+        test_logger = TestLogger(mode, objective)
 
         while cycle_count < max_cycles and not test_complete:
             print(f"\n> Cycle {cycle_count + 1}/{max_cycles}")
@@ -111,7 +184,7 @@ class CameraTestingOrchestrator:
 
             # Send to Gemini VLM for analysis
             print("  [VLM] Analyzing with Gemini...")
-            action_data = self.agent.analyze_screenshot(
+            action_data, prompt_sent = self.agent.analyze_screenshot(
                 screenshot_path,
                 hierarchy,
                 mode,
@@ -135,6 +208,10 @@ class CameraTestingOrchestrator:
             if detected_mode.upper() not in ("UNKNOWN", mode.upper()):
                 print(f"[ERROR] LLM detects mode '{detected_mode}' but expected '{mode}'")
                 print("[WARN] Mode drift detected via VLM, ending test to preserve validity")
+                test_logger.log_event("MODE_DRIFT", {
+                    "expected_mode": mode, "detected_mode": detected_mode,
+                    "cycle": cycle_count + 1
+                })
                 if self.session:
                     self.session.record_result("MODE_DRIFT", "failed", f"Expected {mode}, LLM saw {detected_mode}")
                 test_complete = True
@@ -210,6 +287,26 @@ class CameraTestingOrchestrator:
             if self.session:
                 self.session.record_result(action_type, status, reasoning)
 
+            # Log the complete cycle
+            try:
+                # We need valid_ids for the log. If it wasn't a CLICK, we might not have computed it.
+                from camera_agent import UIHierarchyParser
+                parsed_elements = UIHierarchyParser.parse(hierarchy)
+                valid_ids = [elem.id for elem in parsed_elements if elem.id]
+                
+                test_logger.log_cycle(
+                    cycle=cycle_count + 1,
+                    prompt_sent=prompt_sent,
+                    screenshot_path=screenshot_path,
+                    llm_response=action_data,
+                    action_executed=action_type,
+                    status=status,
+                    valid_ids=valid_ids,
+                    detected_mode=detected_mode
+                )
+            except Exception as e:
+                print(f"[WARN] Failed to log cycle: {e}")
+
             # Clean up screenshot
             try:
                 os.remove(screenshot_path)
@@ -218,13 +315,17 @@ class CameraTestingOrchestrator:
 
             cycle_count += 1
 
+        final_status = "success" if test_complete else "max_cycles_reached"
         print("\n" + "=" * 60)
-        print(f"[SUCCESS] Test cycle complete: {cycle_count} cycles executed")
+        print(f"[{final_status.upper()}] Test cycle complete: {cycle_count} cycles executed")
+
+        test_logger.log_result(final_status, cycle_count, len(self.agent.action_history))
 
         return {
-            "status": "success" if test_complete else "completed",
+            "status": final_status,
             "cycles": cycle_count,
-            "actions_logged": len(self.agent.action_history)
+            "actions_logged": len(self.agent.action_history),
+            "log_file": test_logger.log_path
         }
 
     def run_test_suite(self):

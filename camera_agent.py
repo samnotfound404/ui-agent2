@@ -162,13 +162,7 @@ class CameraTestingAgent:
         ])
 
         # Build explicit list of valid IDs the LLM can target
-        # Filter out settings/config elements to prevent the agent from entering sub-screens
-        SETTINGS_KEYWORDS = ["setting", "config", "preference", "option", "gear", "menu"]
-        valid_ids = [
-            elem.id for elem in ui_elements
-            if elem.id and elem.clickable
-            and not any(kw in elem.id.lower() for kw in SETTINGS_KEYWORDS)
-        ]
+        valid_ids = [elem.id for elem in ui_elements if elem.id and elem.clickable]
         valid_ids_text = ", ".join(valid_ids) if valid_ids else "NONE"
 
         history_text = " -> ".join(action_history) if action_history else "None"
@@ -180,9 +174,9 @@ class CameraTestingAgent:
 - DO NOT SWIPE LEFT or RIGHT during testing (this leaves {mode} mode)
 - DO NOT PRESS BACK KEY (this exits the camera app)
 - DO NOT NAVIGATE AWAY from {mode}
-- DO NOT click on Settings (gear icon), configuration menus, or any element that opens a sub-screen to change camera parameters (resolution, quality, watermark, grid, etc.)
-- Stay ONLY on the main {mode} viewfinder screen and interact with its visible controls
-- If you detect you are no longer in {mode} mode or are inside a settings screen, respond with "action_type": "DONE"
+- DO NOT click the main Camera Settings gear icon that opens the full-screen deep settings menu.
+- You SHOULD interact with on-screen quick toggles (Flash, Timer, Aspect Ratio, Resolution like 50MP/200MP, Zoom, etc.) as long as they keep you in the viewfinder.
+- If you detect you are no longer in {mode} mode or are trapped inside a full-screen settings menu, respond with "action_type": "DONE"
 
 CURRENT STATE:
 - Mode: {mode}
@@ -218,9 +212,11 @@ Only respond with valid JSON."""
         mode: str,
         objective: str,
         action_history: List[str]
-    ) -> Dict[str, Any]:
-        """Send screenshot + UI to Gemini for analysis"""
+    ) -> tuple:
+        """Send screenshot + UI to Gemini for analysis.
+        Returns: (action_data_dict, prompt_text_str)"""
 
+        prompt = ""
         try:
             # Parse UI hierarchy
             ui_elements = UIHierarchyParser.parse(ui_xml)
@@ -257,13 +253,13 @@ Only respond with valid JSON."""
                 if json_start >= 0 and json_end > json_start:
                     json_str = text[json_start:json_end]
                     action_data = json.loads(json_str)
-                    return action_data
+                    return action_data, prompt
                 else:
                     return {
                         "reasoning": "Failed to parse response",
                         "action_type": "WAIT",
                         "confidence": 0.0
-                    }
+                    }, prompt
             except json.JSONDecodeError as e:
                 print(f"[WARN] Failed to parse model response: {e}")
                 print(f"Response: {text[:200]}")
@@ -271,11 +267,11 @@ Only respond with valid JSON."""
                     "reasoning": "JSON parsing error",
                     "action_type": "WAIT",
                     "confidence": 0.0
-                }
+                }, prompt
 
         except Exception as e:
             print(f"[ERROR] Failed to analyze screenshot: {e}")
-            return {"action_type": "WAIT", "confidence": 0.0}
+            return {"action_type": "WAIT", "confidence": 0.0}, prompt
 
     def log_action(self, action_type: str, target: Optional[str] = None):
         """Log action for MCP context"""

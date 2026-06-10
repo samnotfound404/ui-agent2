@@ -1,0 +1,3 @@
+{"event": "TEST_START", "mode": "PORTRAIT", "objective": "Test portrait mode capture", "timestamp": "2026-06-09T21:44:59.897387"}
+{"event": "MODE_DRIFT", "timestamp": "2026-06-09T21:45:09.100274", "expected_mode": "PORTRAIT", "detected_mode": "PHOTO", "cycle": 1}
+{"event": "TEST_END", "timestamp": "2026-06-09T21:45:09.101473", "final_status": "success", "total_cycles": 1, "total_actions": 1}

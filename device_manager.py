@@ -53,47 +53,66 @@ class DeviceManager:
 
         try:
             # Bypass idle timeout (camera feed prevents sleep)
-            self.device.settings['waitForIdleTimeout'] = 0
+            try:
+                self.device.settings['wait_for_idle_timeout'] = 0
+            except Exception:
+                try:
+                    self.device.settings['waitForIdleTimeout'] = 0
+                except Exception:
+                    pass
 
             # Lock orientation to portrait
-            self.device.freeze_rotation(True)
-            self.device.set_orientation("n")  # Portrait natural
+            try:
+                self.device.freeze_rotation(True)
+                self.device.set_orientation("n")  # Portrait natural
+            except Exception as orientation_e:
+                print(f"[WARN] Failed to lock orientation: {orientation_e}")
 
-            print("[OK] Device configured: orientation locked, idle timeout bypassed")
+            print("[OK] Device configured: settings applied, orientation locked")
 
         except Exception as e:
             print(f"[WARN] Warning configuring device: {e}")
 
-    def get_screenshot(self) -> Optional[str]:
+    def get_screenshot(self, retries: int = 3) -> Optional[str]:
         """Capture screenshot and return file path"""
         if not self.is_connected or not self.device:
             return None
 
-        try:
-            # Create temp file
-            with tempfile.NamedTemporaryFile(
-                suffix=".png", delete=False
-            ) as tmp_file:
-                screenshot_path = tmp_file.name
+        for attempt in range(retries):
+            try:
+                # Create temp file
+                with tempfile.NamedTemporaryFile(
+                    suffix=".png", delete=False
+                ) as tmp_file:
+                    screenshot_path = tmp_file.name
 
-            # Capture to file
-            self.device.screenshot(screenshot_path)
-            return screenshot_path
+                # Capture to file
+                self.device.screenshot(screenshot_path)
+                return screenshot_path
 
-        except Exception as e:
-            print(f"[ERROR] Failed to capture screenshot: {e}")
-            return None
+            except Exception as e:
+                print(f"[WARN] Failed to capture screenshot (attempt {attempt + 1}/{retries}): {e}")
+                if attempt < retries - 1:
+                    time.sleep(1.0)
+        
+        print("[ERROR] Failed to capture screenshot after all retries.")
+        return None
 
-    def get_ui_hierarchy(self) -> Optional[str]:
+    def get_ui_hierarchy(self, retries: int = 3) -> Optional[str]:
         """Get current UI hierarchy XML"""
         if not self.is_connected or not self.device:
             return None
 
-        try:
-            return self.device.dump_hierarchy()
-        except Exception as e:
-            print(f"[ERROR] Failed to get UI hierarchy: {e}")
-            return None
+        for attempt in range(retries):
+            try:
+                return self.device.dump_hierarchy()
+            except Exception as e:
+                print(f"[WARN] Failed to get UI hierarchy (attempt {attempt + 1}/{retries}): {e}")
+                if attempt < retries - 1:
+                    time.sleep(1.0)
+        
+        print("[ERROR] Failed to get UI hierarchy after all retries.")
+        return None
 
     def click_element(self, resource_id: str) -> bool:
         """Click element by resource ID"""
@@ -108,6 +127,19 @@ class DeviceManager:
             print(f"[WARN] Click failed: {e}")
             return False
 
+    def click_at_coordinates(self, x: int, y: int) -> bool:
+        """Click at exact screen coordinates (bounds-based approach)"""
+        if not self.is_connected or not self.device:
+            return False
+
+        try:
+            self.device.click(x, y)
+            time.sleep(0.5)
+            return True
+        except Exception as e:
+            print(f"[WARN] Coordinate click failed at ({x},{y}): {e}")
+            return False
+
     def swipe(self, direction: str, distance: int = 200) -> bool:
         """Swipe in direction"""
         if not self.is_connected or not self.device:
@@ -117,15 +149,20 @@ class DeviceManager:
             # Get screen dimensions
             width, height = self.device.window_size()
 
-            # Calculate swipe endpoints
+            # Calculate safe swipe endpoints (avoid edges to prevent BACK gesture)
+            # Center of the swipe
+            cx, cy = width // 2, int(height * 0.85) # Lower part of screen for mode carousel
+            
+            half_dist = distance // 2
+
             if direction == "left":
-                self.device.swipe(width - 100, height // 2, 100, height // 2)
+                self.device.swipe(cx + half_dist, cy, cx - half_dist, cy)
             elif direction == "right":
-                self.device.swipe(100, height // 2, width - 100, height // 2)
+                self.device.swipe(cx - half_dist, cy, cx + half_dist, cy)
             elif direction == "up":
-                self.device.swipe(width // 2, height - 100, width // 2, 100)
+                self.device.swipe(cx, int(height * 0.7) + half_dist, cx, int(height * 0.7) - half_dist)
             elif direction == "down":
-                self.device.swipe(width // 2, 100, width // 2, height - 100)
+                self.device.swipe(cx, int(height * 0.7) - half_dist, cx, int(height * 0.7) + half_dist)
 
             time.sleep(0.5)
             return True

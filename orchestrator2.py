@@ -463,9 +463,15 @@ class CameraTestingOrchestrator:
                         "observation": nested_observation
                     })
                     
-                    # Close sub-menu if needed (pressing back)
-                    self.device.press_key("back")
-                    time.sleep(0.5)
+                    # Safely recover to base viewfinder if we got dragged into a full-screen menu
+                    curr_h2 = self.device.get_ui_hierarchy()
+                    if curr_h2:
+                        parsed2 = UIHierarchyParser.parse(curr_h2)
+                        in_base2 = any((e.text or e.description or "").strip().upper() == "PHOTO" for e in parsed2)
+                        if not in_base2:
+                            print("      -> State drifted from viewfinder. Pressing back to recover.")
+                            self.device.press_key("back")
+                            time.sleep(0.5)
             
             # Return to base state before testing next base button
             curr_hierarchy = self.device.get_ui_hierarchy()

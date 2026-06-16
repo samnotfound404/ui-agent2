@@ -125,18 +125,27 @@ class CameraTestingAgent:
         self.conversation_history = []
         self.action_history = []
 
-        try:
-            import google.generativeai as genai
-            genai.configure(api_key=api_key)
-            from google.generativeai import GenerativeModel
-
-            self.genai = genai
-            self.model = GenerativeModel(self.model_name)
-            print(f"[OK] Using model: {self.model_name}")
-
-        except Exception as e:
-            print(f"[ERROR] Failed to initialize Gemini: {e}")
-            raise
+        self.ollama_model = os.getenv("OLLAMA_MODEL")
+        self.ollama_url = os.getenv("OLLAMA_URL")
+        
+        if self.ollama_url and self.ollama_model:
+            self.model_name = self.ollama_model
+            self.use_ollama = True
+            print(f"[OK] Using Ollama model: {self.model_name} at {self.ollama_url}")
+        else:
+            self.use_ollama = False
+            try:
+                import google.generativeai as genai
+                genai.configure(api_key=api_key)
+                from google.generativeai import GenerativeModel
+    
+                self.genai = genai
+                self.model = GenerativeModel(self.model_name)
+                print(f"[OK] Using Gemini model: {self.model_name}")
+    
+            except Exception as e:
+                print(f"[ERROR] Failed to initialize Gemini: {e}")
+                raise
 
     def encode_image(self, image_path: str) -> str:
         """Encode image to base64 for API transmission"""
@@ -230,20 +239,48 @@ Only respond with valid JSON."""
                 ui_elements, mode, objective, action_history
             )
 
-            # Send to Gemini with image
-            try:
-                # Try with image first
-                import PIL.Image
-                image = PIL.Image.open(screenshot_path)
-
-                response = self.model.generate_content([prompt, image])
-                text = response.text
-
-            except Exception as e:
-                print(f"[INFO] Vision analysis unavailable ({e}), using text-only")
-                # Fallback to text-only analysis
-                response = self.model.generate_content(prompt)
-                text = response.text
+            # Send to model
+            if getattr(self, 'use_ollama', False):
+                import requests
+                
+                payload = {
+                    "model": self.ollama_model,
+                    "prompt": prompt,
+                    "stream": False,
+                    "format": "json"
+                }
+                
+                # Try to attach image
+                try:
+                    with open(screenshot_path, "rb") as image_file:
+                        import base64
+                        image_base64 = base64.b64encode(image_file.read()).decode('utf-8')
+                        payload["images"] = [image_base64]
+                except Exception as e:
+                    print(f"[WARN] Could not load image for Ollama: {e}")
+                    
+                try:
+                    resp = requests.post(f"{self.ollama_url}/api/generate", json=payload)
+                    resp.raise_for_status()
+                    text = resp.json().get("response", "")
+                except Exception as e:
+                    print(f"[ERROR] Ollama request failed: {e}")
+                    text = ""
+            else:
+                # Send to Gemini with image
+                try:
+                    # Try with image first
+                    import PIL.Image
+                    image = PIL.Image.open(screenshot_path)
+    
+                    response = self.model.generate_content([prompt, image])
+                    text = response.text
+    
+                except Exception as e:
+                    print(f"[INFO] Vision analysis unavailable ({e}), using text-only")
+                    # Fallback to text-only analysis
+                    response = self.model.generate_content(prompt)
+                    text = response.text
 
             # Parse response
             try:
@@ -288,6 +325,156 @@ Only respond with valid JSON."""
             "model": self.model_name,
             "timestamp": time.time()
         }
+
+    def analyze_for_exploration(
+        self,
+        screenshot_path: str,
+        ui_xml: str,
+        exploration_journal: str,
+        nav_path: List[str],
+        depth: int
+    ) -> tuple:
+        """Specialized analysis for UI exploration.
+        Returns (action_data_dict, prompt_text_str).
+        
+        The LLM is asked to pick the next unexplored button or say DONE_EXPLORING.
+        """
+        prompt = ""
+        try:
+            ui_elements = UIHierarchyParser.parse(ui_xml)
+            if not ui_elements:
+                ui_elements = []
+
+            element_lines = []
+            for elem in ui_elements:
+                if hasattr(elem, 'center'):
+                    cx, cy = elem.center
+                    bounds_info = f" center=({cx},{cy})"
+                elif hasattr(elem, 'bounds'):
+                    bounds_info = f" bounds={elem.bounds}"
+                else:
+                    bounds_info = ""
+                label = elem.text or elem.description or elem.id
+                click_marker = " (clickable)" if elem.clickable else ""
+                element_lines.append(
+                    f"  [{elem.index}] {elem.type}: {label}{click_marker}{bounds_info}"
+                )
+            elements_text = "\n".join(element_lines)
+
+            valid_indices = [str(elem.index) for elem in ui_elements if elem.clickable]
+            valid_indices_text = ", ".join(valid_indices) if valid_indices else "NONE"
+
+            path_text = " -> ".join(nav_path) if nav_path else "PHOTO mode base screen"
+
+            prompt = f"""You are an automated UI exploration agent for Samsung Camera app.
+Your goal is to systematically explore every interactive element on this screen and its sub-menus.
+
+[CURRENT LOCATION]
+Navigation path: {path_text}
+Exploration depth: {depth}
+
+[EXPLORATION JOURNAL - what we have already tested]
+{exploration_journal if exploration_journal else "(Nothing explored yet)"}
+
+[RULES]
+- Pick ONE unexplored clickable element to test next
+- NEVER click mode-switching buttons (PORTRAIT, VIDEO, MORE, FUN, NIGHT, PRO, etc.) as they leave PHOTO mode
+- NEVER click 'Take picture' or shutter buttons during exploration
+- NEVER press the BACK key or swipe to navigate away
+- Prefer buttons that look like they open menus/dialogs/dropdowns (Flash, Timer, Filters, Settings, Aspect Ratio, Resolution)
+- If ALL interesting buttons on this screen have already been explored, respond with action_type: "DONE_EXPLORING"
+- If you see a dialog/dropdown/menu on screen, explore its items before saying DONE_EXPLORING
+
+[VISIBLE UI ELEMENTS]
+{elements_text}
+
+[VALID CLICKABLE INDICES]
+{valid_indices_text}
+
+RESPOND WITH JSON:
+{{
+    "reasoning": "What you see on screen and why you chose this element (or why you are done)",
+    "action_type": "CLICK" or "DONE_EXPLORING",
+    "target_index": <element index number from the list, or null if DONE_EXPLORING>,
+    "target_label": "human-readable name of the element you are clicking",
+    "ui_classification": "viewfinder" or "dropdown" or "dialog" or "settings_page" or "other",
+    "confidence": 0.0-1.0
+}}
+
+Only respond with valid JSON."""
+
+            # Send to model
+            if getattr(self, 'use_ollama', False):
+                import requests
+
+                payload = {
+                    "model": self.ollama_model,
+                    "prompt": prompt,
+                    "stream": False,
+                    "format": "json"
+                }
+
+                try:
+                    with open(screenshot_path, "rb") as image_file:
+                        image_base64 = base64.b64encode(image_file.read()).decode('utf-8')
+                        payload["images"] = [image_base64]
+                except Exception as e:
+                    print(f"[WARN] Could not load image for Ollama: {e}")
+
+                try:
+                    resp = requests.post(f"{self.ollama_url}/api/generate", json=payload)
+                    resp.raise_for_status()
+                    text = resp.json().get("response", "")
+                except Exception as e:
+                    print(f"[ERROR] Ollama request failed: {e}")
+                    text = ""
+            else:
+                try:
+                    import PIL.Image
+                    image = PIL.Image.open(screenshot_path)
+                    response = self.model.generate_content([prompt, image])
+                    text = response.text
+                except Exception as e:
+                    print(f"[INFO] Vision analysis unavailable ({e}), using text-only")
+                    response = self.model.generate_content(prompt)
+                    text = response.text
+
+            # Parse response
+            try:
+                clean_text = text.strip()
+                if clean_text.startswith("```json"):
+                    clean_text = clean_text[7:]
+                elif clean_text.startswith("```"):
+                    clean_text = clean_text[3:]
+                if clean_text.endswith("```"):
+                    clean_text = clean_text[:-3]
+
+                json_start = clean_text.find("{")
+                json_end = clean_text.rfind("}") + 1
+                if json_start >= 0 and json_end > json_start:
+                    json_str = clean_text[json_start:json_end]
+                    import re
+                    json_str = re.sub(r',\s*}', '}', json_str)
+                    json_str = re.sub(r',\s*\]', ']', json_str)
+                    action_data = json.loads(json_str)
+                    return action_data, prompt
+                else:
+                    return {
+                        "reasoning": "Failed to parse response",
+                        "action_type": "DONE_EXPLORING",
+                        "confidence": 0.0
+                    }, prompt
+            except json.JSONDecodeError as e:
+                print(f"[WARN] Failed to parse exploration response: {e}")
+                return {
+                    "reasoning": "JSON parsing error",
+                    "action_type": "DONE_EXPLORING",
+                    "confidence": 0.0
+                }, prompt
+
+        except Exception as e:
+            print(f"[ERROR] Failed in exploration analysis: {e}")
+            return {"action_type": "DONE_EXPLORING", "confidence": 0.0}, prompt
 
 
 def demo_simulation():

@@ -523,12 +523,11 @@ Only respond with valid JSON."""
         new_elements_summary: str,
         disappeared_summary: str,
     ) -> dict:
-        """Lightweight LLM call to classify what happened after a click.
-        Uses text-only (no screenshot) for speed and cost efficiency.
-        Returns a dict with 'classification' and 'observation' keys.
+        """Smart LLM Observer to mitigate Samsung edge cases.
+        Uses text-only XML summaries to deduce if we left the app, opened a popup, etc.
         """
-        prompt = f"""You are a UI testing observer for Samsung Camera app.
-I clicked the element '{element_label}'. Classify what happened.
+        prompt = f"""You are an intelligent UI observer for the Samsung Camera app.
+I just clicked the element '{element_label}'. Your job is to analyze the XML differences and classify what happened.
 
 ELEMENTS BEFORE CLICK:
 {pre_elements_summary}
@@ -542,12 +541,21 @@ NEW ELEMENTS THAT APPEARED:
 ELEMENTS THAT DISAPPEARED:
 {disappeared_summary}
 
-RESPOND WITH JSON:
+CRITICAL RULES:
+1. "Gallery/Settings" Trap: If dozens of elements disappeared and completely new elements appeared (especially with labels like 'Albums', 'Pictures', 'Settings', 'Wi-Fi'), we left the camera app. Set "context_changed_or_left_app" to true.
+2. Sub-Dialog / Permission Prompt: If a prompt appeared with buttons like 'Allow', 'Deny', 'Cancel', 'Reset', set "is_popup_or_permission_prompt" to true.
+3. Scrollable List: If you see elements indicating a scrollable list (e.g. resolutions, filters, "ScrollView", "RecyclerView"), set "is_scrollable_list" to true.
+4. Toggle: If an element's text or description just changed from 'On' to 'Off' or gained a 'selected'/'checked' state, classification is "toggle".
+5. Dialog: If a dropdown menu or bottom sheet with new camera options opened, classification is "dialog".
+6. Mode Change: Look at the active/selected mode in the AFTER CLICK summary (e.g., 'PHOTO', 'VIDEO').
+
+RESPOND STRICTLY WITH JSON:
 {{
-    "classification": "toggle|dialog|dropdown|navigation|visual_change|no_change|error",
-    "observation": "Brief description of what happened (1-2 sentences)",
-    "opened_submenu": true or false,
-    "left_camera_app": true or false
+    "context_changed_or_left_app": true or false,
+    "is_popup_or_permission_prompt": true or false,
+    "is_scrollable_list": true or false,
+    "result_classification": "toggle" or "dialog" or "visual_change" or "no_change" or "error",
+    "active_camera_mode": "PHOTO" or "VIDEO" or "PORTRAIT" or "UNKNOWN"
 }}
 
 Only respond with valid JSON."""
@@ -587,10 +595,11 @@ Only respond with valid JSON."""
             print(f"[WARN] Observation LLM call failed: {e}")
 
         return {
-            "classification": "unknown",
-            "observation": "LLM observation failed",
-            "opened_submenu": False,
-            "left_camera_app": False
+            "context_changed_or_left_app": False,
+            "is_popup_or_permission_prompt": False,
+            "is_scrollable_list": False,
+            "result_classification": "unknown",
+            "active_camera_mode": "UNKNOWN"
         }
 
 

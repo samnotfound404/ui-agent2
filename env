@@ -1,0 +1,2 @@
+OLLAMA_MODEL=llava
+OLLAMA_URL=http://localhost:5000

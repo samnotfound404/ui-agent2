@@ -490,53 +490,68 @@ class ModeTestRunner:
         classification = "unknown"
         obs = ""
 
-        if is_toggle:
-            classification = "toggle"
-            if post_elem:
-                new_state = "ON" if (post_elem.checked or post_elem.selected) else "OFF"
-                new_lbl = _label(post_elem)
-                obs = f"Toggle: {lbl} -> {new_lbl if new_lbl != lbl else new_state}"
-            else:
-                obs = f"Toggle detected (element changed state)"
-            # Restore
-            print(f"  [TOGGLE] Restoring '{lbl}'")
-            self.device.click_at_coordinates(cx, cy)
-            time.sleep(0.5)
+        # 1. Smart LLM Observer (Primary Authority for Edge Cases)
+        llm_result = {}
+        if self.use_llm:
+            llm_result = self.agent.observe_click_result(
+                element_label=lbl,
+                pre_elements_summary=_elements_summary(pre_elements, 20),
+                post_elements_summary=_elements_summary(post_elements, 20),
+                new_elements_summary=_elements_summary(new_elems, 15),
+                disappeared_summary=_elements_summary(gone_elems, 15),
+            )
 
-        elif opens_dialog:
-            classification = "dialog"
-            obs = f"Opened panel with {len(dialog_candidates)} scannable element(s)"
-
-        elif not self._in_camera():
+        # 2. Check LLM critical flags first
+        if llm_result.get("context_changed_or_left_app") or not self._in_camera():
             classification = "navigation_away"
-            obs = "Left camera app"
+            obs = "Left camera app or context completely changed"
+            opens_dialog = False
+            is_toggle = False
             self.recover()
 
+        elif llm_result.get("is_popup_or_permission_prompt"):
+            classification = "system_popup"
+            obs = "System popup or permission prompt detected"
+            opens_dialog = False
+            is_toggle = False
+            print("  [POPUP] Dismissing system popup/permission prompt...")
+            self.device.press_key("back")
+            time.sleep(0.5)
+
         else:
-            if self.use_llm:
-                try:
-                    r = self.agent.observe_click_result(
-                        element_label=lbl,
-                        pre_elements_summary=_elements_summary(pre_elements, 20),
-                        post_elements_summary=_elements_summary(post_elements, 20),
-                        new_elements_summary=_elements_summary(new_elems, 15),
-                        disappeared_summary=_elements_summary(gone_elems, 15),
-                    )
-                    classification = r.get("classification", "unknown")
-                    obs = r.get("observation", "No observation")
-                    if r.get("left_camera_app"):
-                        classification = "navigation_away"
-                        self.recover()
-                except Exception as e:
-                    classification = "unknown"
-                    obs = f"LLM failed: {e}"
-            else:
-                if not new_elems and not gone_elems:
-                    classification = "no_change"
-                    obs = "No visible change"
+            if llm_result.get("is_scrollable_list"):
+                print("  [WARN] Scrollable list detected, Phase 2 will only test visible items")
+
+            # 3. Fallback to heuristics for normal interactions
+            if is_toggle:
+                classification = "toggle"
+                if post_elem:
+                    new_state = "ON" if (post_elem.checked or post_elem.selected) else "OFF"
+                    new_lbl = _label(post_elem)
+                    obs = f"Toggle: {lbl} -> {new_lbl if new_lbl != lbl else new_state}"
                 else:
-                    classification = "visual_change"
-                    obs = f"{len(new_elems)} new, {len(gone_elems)} gone"
+                    obs = f"Toggle detected (element changed state)"
+                print(f"  [TOGGLE] Restoring '{lbl}'")
+                self.device.click_at_coordinates(cx, cy)
+                time.sleep(0.5)
+                
+            elif opens_dialog:
+                classification = "dialog"
+                obs = f"Opened panel with {len(dialog_candidates)} scannable element(s)"
+                
+            else:
+                # 4. Use LLM classification if available, else pure heuristic
+                llm_class = llm_result.get("result_classification", "unknown")
+                if llm_class in ["visual_change", "no_change", "error"]:
+                    classification = llm_class
+                    obs = f"LLM classified as {llm_class}"
+                else:
+                    if not new_elems and not gone_elems:
+                        classification = "no_change"
+                        obs = "No visible change"
+                    else:
+                        classification = "visual_change"
+                        obs = f"{len(new_elems)} new, {len(gone_elems)} gone"
 
         # Record
         self.journal.add(

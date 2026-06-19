@@ -35,6 +35,30 @@ class UIElement:
     description: str
     text: str
     clickable: bool = True
+    bounds: str = ""           # raw bounds string e.g. "[0,0][1080,200]"
+    center: tuple = (0, 0)     # computed (cx, cy)
+    has_bounds: bool = False
+    selected: bool = False
+    enabled: bool = True
+    checked: bool = False
+    long_clickable: bool = False
+
+    @staticmethod
+    def parse_bounds(bounds_str: str):
+        """Parse '[left,top][right,bottom]' into (left, top, right, bottom) and center."""
+        import re
+        match = re.findall(r'\[(\d+),(\d+)\]', bounds_str)
+        if len(match) == 2:
+            left, top = int(match[0][0]), int(match[0][1])
+            right, bottom = int(match[1][0]), int(match[1][1])
+            cx = (left + right) // 2
+            cy = (top + bottom) // 2
+            return (left, top, right, bottom), (cx, cy)
+        return None, (0, 0)
+
+    def fingerprint(self) -> str:
+        """Unique identity for this element across captures."""
+        return f"{self.id}|{self.text}|{self.description}|{self.bounds}"
 
 
 class ViewfinderMask:
@@ -99,13 +123,28 @@ class UIHierarchyParser:
                     class_name = node.attrib.get("class", "").split(".")[-1]
                     short_id = resource_id.split("/")[-1] if resource_id else ""
 
+                    # Parse bounds
+                    bounds_str = node.attrib.get("bounds", "")
+                    has_bounds = False
+                    center = (0, 0)
+                    if bounds_str:
+                        parsed, center = UIElement.parse_bounds(bounds_str)
+                        has_bounds = parsed is not None
+
                     element = UIElement(
                         index=counter,
                         type=class_name,
                         id=short_id,
                         description=description,
                         text=text,
-                        clickable=clickable
+                        clickable=clickable,
+                        bounds=bounds_str,
+                        center=center,
+                        has_bounds=has_bounds,
+                        selected=node.attrib.get("selected") == "true",
+                        enabled=node.attrib.get("enabled", "true") == "true",
+                        checked=node.attrib.get("checked") == "true",
+                        long_clickable=node.attrib.get("long-clickable") == "true",
                     )
                     elements.append(element)
                     counter += 1
@@ -475,6 +514,84 @@ Only respond with valid JSON."""
         except Exception as e:
             print(f"[ERROR] Failed in exploration analysis: {e}")
             return {"action_type": "DONE_EXPLORING", "confidence": 0.0}, prompt
+
+    def observe_click_result(
+        self,
+        element_label: str,
+        pre_elements_summary: str,
+        post_elements_summary: str,
+        new_elements_summary: str,
+        disappeared_summary: str,
+    ) -> dict:
+        """Lightweight LLM call to classify what happened after a click.
+        Uses text-only (no screenshot) for speed and cost efficiency.
+        Returns a dict with 'classification' and 'observation' keys.
+        """
+        prompt = f"""You are a UI testing observer for Samsung Camera app.
+I clicked the element '{element_label}'. Classify what happened.
+
+ELEMENTS BEFORE CLICK:
+{pre_elements_summary}
+
+ELEMENTS AFTER CLICK:
+{post_elements_summary}
+
+NEW ELEMENTS THAT APPEARED:
+{new_elements_summary}
+
+ELEMENTS THAT DISAPPEARED:
+{disappeared_summary}
+
+RESPOND WITH JSON:
+{{
+    "classification": "toggle|dialog|dropdown|navigation|visual_change|no_change|error",
+    "observation": "Brief description of what happened (1-2 sentences)",
+    "opened_submenu": true or false,
+    "left_camera_app": true or false
+}}
+
+Only respond with valid JSON."""
+
+        try:
+            if getattr(self, 'use_ollama', False):
+                import requests
+                payload = {
+                    "model": self.ollama_model,
+                    "prompt": prompt,
+                    "stream": False,
+                    "format": "json"
+                }
+                resp = requests.post(f"{self.ollama_url}/api/generate", json=payload)
+                resp.raise_for_status()
+                text = resp.json().get("response", "")
+            else:
+                response = self.model.generate_content(prompt)
+                text = response.text
+
+            # Parse JSON
+            clean = text.strip()
+            if clean.startswith("```json"): clean = clean[7:]
+            elif clean.startswith("```"): clean = clean[3:]
+            if clean.endswith("```"): clean = clean[:-3]
+
+            json_start = clean.find("{")
+            json_end = clean.rfind("}") + 1
+            if json_start >= 0 and json_end > json_start:
+                import re
+                json_str = clean[json_start:json_end]
+                json_str = re.sub(r',\s*}', '}', json_str)
+                json_str = re.sub(r',\s*\]', ']', json_str)
+                return json.loads(json_str)
+
+        except Exception as e:
+            print(f"[WARN] Observation LLM call failed: {e}")
+
+        return {
+            "classification": "unknown",
+            "observation": "LLM observation failed",
+            "opened_submenu": False,
+            "left_camera_app": False
+        }
 
 
 def demo_simulation():

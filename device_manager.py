@@ -108,6 +108,44 @@ class DeviceManager:
             print(f"[WARN] Click failed: {e}")
             return False
 
+    def click_at_coordinates(self, x: int, y: int) -> bool:
+        """Click at exact screen coordinates"""
+        if not self.is_connected or not self.device:
+            return False
+
+        try:
+            self.device.click(x, y)
+            time.sleep(0.3)
+            return True
+        except Exception as e:
+            print(f"[WARN] Coordinate click failed at ({x},{y}): {e}")
+            return False
+
+    def get_current_package(self) -> str:
+        """Get the package name of the current foreground app"""
+        if not self.is_connected or not self.device:
+            return ""
+
+        try:
+            info = self.device.app_current()
+            return info.get("package", "") if isinstance(info, dict) else getattr(info, 'package', '')
+        except Exception as e:
+            print(f"[WARN] Failed to get current package: {e}")
+            return ""
+
+    def launch_camera(self) -> bool:
+        """Launch (or re-launch) the Samsung Camera app"""
+        if not self.is_connected or not self.device:
+            return False
+
+        try:
+            self.device.app_start("com.sec.android.camera")
+            time.sleep(2.0)
+            return True
+        except Exception as e:
+            print(f"[WARN] Failed to launch camera: {e}")
+            return False
+
     def swipe(self, direction: str, distance: int = 200) -> bool:
         """Swipe in direction"""
         if not self.is_connected or not self.device:

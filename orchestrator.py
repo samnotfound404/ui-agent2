@@ -151,7 +151,7 @@ class CameraTestingOrchestrator:
         test_logger = TestLogger(mode, objective)
 
         while cycle_count < max_cycles and not test_complete:
-            print(f"\n> Cycle {cycle_count + 1}/{max_cycles}")
+            print(f"\n> Agent Step {cycle_count + 1}")
 
             # Check thermal state
             if hasattr(self.device, 'check_thermal_state') and self.device.check_thermal_state():
@@ -315,9 +315,9 @@ class CameraTestingOrchestrator:
 
             cycle_count += 1
 
-        final_status = "success" if test_complete else "max_cycles_reached"
+        final_status = "success" if test_complete else "max_steps_reached"
         print("\n" + "=" * 60)
-        print(f"[{final_status.upper()}] Test cycle complete: {cycle_count} cycles executed")
+        print(f"[{final_status.upper()}] Objective execution complete: {cycle_count} steps taken")
 
         test_logger.log_result(final_status, cycle_count, len(self.agent.action_history))
 
